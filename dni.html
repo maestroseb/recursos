@@ -39,6 +39,7 @@
   dialog p { margin: 0; padding: 10px 12px; text-align: center; }
   video { width: 100%; height: 100%; object-fit: contain; display: block; }
   #guia { position: absolute; border: 3px solid #fff; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); }
+  #guia.bien { border-color: #4be08a; }
   #lienzo { position: absolute; touch-action: none; cursor: crosshair; }
 </style>
 </head>
@@ -58,7 +59,7 @@
 
   <section>
     <h2>Guardar copia</h2>
-    <label for="marca">Marca de agua (opcional, recomendable si vas a enviarlo)</label>
+    <label for="marca">Marca de agua: para quién y para qué es la copia (muy recomendable si vas a enviarla)</label>
     <input type="text" id="marca" maxlength="60" placeholder="Copia para matrícula, 12/2026" autocomplete="off" spellcheck="false">
     <label class="casilla"><input type="checkbox" id="gris"> Blanco y negro</label>
     <div class="fila"><button class="pri" id="pdf" disabled>Descargar PDF</button><button id="compartir" disabled hidden>Compartir</button></div>
@@ -72,7 +73,7 @@
   </section>
 </main>
 
-<dialog id="dCam" aria-label="Cámara"><p>Encaja el documento en el marco, sin reflejos</p>
+<dialog id="dCam" aria-label="Cámara"><p id="camTxt" role="status"></p>
   <div class="zona"><video id="video" playsinline muted></video><div id="guia"></div></div>
   <div class="fila"><button id="camNo">Cancelar</button><button class="pri" id="camSi">Hacer foto</button></div></dialog>
 <dialog id="dAj" aria-label="Ajustar esquinas"><p id="ajTxt" role="status"></p>
@@ -84,7 +85,7 @@
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var W = 1370, H = 864, PROP = 85.6 / 54;            // tarjeta ID-1 (85,6 × 54 mm) a ~400 ppp
-  var caras = [null, null], cara = 0, foto = null, esq = null, activa = -1, flujo = null, lectura = 0, movida = false;
+  var caras = [null, null], cara = 0, foto = null, esq = null, activa = -1, flujo = null, lectura = 0, movida = false, semilla = [1, 2], pausa;
 
   function lienzo(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
   function avisar(t) { $('aviso').textContent = t || ''; $('aviso').hidden = !t; }
@@ -111,13 +112,52 @@
     } catch (e) { avisar('No puedo usar la cámara. Permítela en el navegador o usa «Subir imagen».'); return; }
     if (flujo || $('dAj').open) { f.getTracks().forEach(function (t) { t.stop(); }); return; } // doble pulsación
     flujo = f; $('dCam').showModal(); $('video').srcObject = flujo; $('video').onloadedmetadata = $('video').onresize = ponerGuia;
-    $('video').play().catch(function () {});
+    $('video').play().catch(function () {}); vigilar(f);
   }
   function ponerGuia() {
     var v = $('video'); if (!v.videoWidth) return;
     var k = Math.min(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight), m = marco(v.videoWidth, v.videoHeight), s = $('guia').style;
     s.left = (v.clientWidth - v.videoWidth * k) / 2 + m.x * k + 'px'; s.top = (v.clientHeight - v.videoHeight * k) / 2 + m.y * k + 'px';
     s.width = m.w * k + 'px'; s.height = m.h * k + 'px';
+  }
+  // Foto automática: bordes detectados, quietos y con el enfoque asentado durante varias lecturas seguidas
+  function vigilar(f) {
+    var v = $('video'), ant = null, nitAnt = 0, bien = 0, otra = caras[1 - cara] && mini(caras[1 - cara]), t0 = performance.now();
+    function decir(t, ok) { if ($('camTxt').textContent !== t) $('camTxt').textContent = t; $('guia').classList.toggle('bien', !!ok); }
+    decir('Encaja el documento en el marco: la foto se hace sola');
+    (function paso() {
+      if (flujo !== f) return;
+      if (v.videoWidth && v.readyState > 1) {
+        var m = marco(v.videoWidth, v.videoHeight), mx = Math.min(m.x, m.w * .12), my = Math.min(m.y, m.w * .12), w = m.w + 2 * mx, h = m.h + 2 * my;
+        var k = Math.min(1, 400 / w), c = lienzo(Math.round(w * k), Math.round(h * k)); c.getContext('2d').drawImage(v, m.x - mx, m.y - my, w, h, 0, 0, c.width, c.height);
+        var q = detectar(c), n = q ? nitidez(v, m) : 0;
+        var quieto = q && ant && q.every(function (p, i) { return Math.hypot(p[0] - ant[i][0], p[1] - ant[i][1]) < c.width * .02; }) && Math.abs(n / nitAnt - 1) < .1;
+        bien = quieto ? bien + 1 : 0; ant = q; nitAnt = n;
+        if (q && otra && parecido(mini(c, q), otra) > .85) { bien = 0; decir('Esa cara ya está: dale la vuelta al documento'); }
+        else decir(q ? 'No te muevas…' : 'Encaja el documento en el marco: la foto se hace sola', q);
+        if (bien >= 4 && performance.now() - t0 > 1200) {
+          var g = lienzo(Math.round(w), Math.round(h)); g.getContext('2d').drawImage(v, m.x - mx, m.y - my, w, h, 0, 0, g.width, g.height);
+          if (navigator.vibrate) navigator.vibrate(60);
+          usarFoto(g, g.width, g.height, null, q.map(function (p) { return [p[0] / k, p[1] / k]; })); $('dCam').close(); return;
+        }
+      }
+      setTimeout(paso, 60);
+    })();
+  }
+  function grises(c) { var D = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, G = []; for (var i = 0; i < D.length; i += 4) G.push(D[i] + 2 * D[i + 1] + D[i + 2]); return G; }
+  function nitidez(v, m) {                             // detalle en el centro, a resolución original
+    var c = lienzo(320, 200), s = 0; c.getContext('2d').drawImage(v, m.x + m.w / 2 - 160, m.y + m.h / 2 - 100, 320, 200, 0, 0, 320, 200);
+    var G = grises(c); for (var i = 2; i < G.length; i++) s += Math.abs(G[i] - G[i - 2]); return s + 1;
+  }
+  function mini(src, q) {
+    if (!q) { var c = lienzo(400, 252); c.getContext('2d').drawImage(src, 0, 0, 400, 252); src = c; q = [[0, 0], [400, 0], [400, 252], [0, 252]]; }
+    return grises(enderezar(src, q, 48, 30));
+  }
+  function parecido(a, b) {                            // correlación entre miniaturas
+    var n = a.length, ma = 0, mb = 0, ab = 0, aa = 0, bb = 0, i;
+    for (i = 0; i < n; i++) { ma += a[i] / n; mb += b[i] / n; }
+    for (i = 0; i < n; i++) { ab += (a[i] - ma) * (b[i] - mb); aa += (a[i] - ma) * (a[i] - ma); bb += (b[i] - mb) * (b[i] - mb); }
+    return ab / Math.sqrt(aa * bb + 1e-9);
   }
   $('dCam').onclose = function () { if (flujo) flujo.getTracks().forEach(function (t) { t.stop(); }); flujo = null; $('video').srcObject = null; };
   $('camNo').onclick = function () { $('dCam').close(); };
@@ -127,10 +167,10 @@
   };
 
   // ---------- Ajuste de esquinas ----------
-  function usarFoto(src, w, h, m) {
+  function usarFoto(src, w, h, m, q0) {        // q0: esquinas ya vistas por la cámara
     var k = Math.min(1, 3000 / Math.max(w, h));       // límite de memoria en móviles
     foto = lienzo(Math.round(w * k), Math.round(h * k)); foto.getContext('2d').drawImage(src, 0, 0, foto.width, foto.height);
-    var q = detectar(foto); movida = false;
+    var q = detectar(foto) || q0 && q0.map(function (p) { return [p[0] * k, p[1] * k]; }); movida = false;
     $('ajTxt').textContent = q ? 'Bordes detectados. Corrige las esquinas si hace falta' : 'Arrastra los círculos a las esquinas del documento';
     if (!m) m = Math.abs(w / h / PROP - 1) < .06 ? { x: 0, y: 0, w: w, h: h } : marco(w, h); // ya recortada
     esq = q || [[m.x, m.y], [m.x + m.w, m.y], [m.x + m.w, m.y + m.h], [m.x, m.y + m.h]].map(function (p) { return [p[0] * k, p[1] * k]; });
@@ -267,14 +307,14 @@
   $('dAj').onclose = function () { foto = null; activa = -1; };
   $('ajSi').onclick = function () {
     if (!convexo(esq)) { alert('Las esquinas están cruzadas: colócalas en su sitio.'); return; }
-    caras[cara] = enderezar(foto, esq); $('dAj').close(); refrescar();
+    caras[cara] = enderezar(foto, esq, W, H); semilla[cara] = crypto.getRandomValues(new Uint32Array(1))[0]; $('dAj').close(); refrescar();
     if (cara === 1) leer();
   };
   function convexo(q) {
     return q.every(function (a, i) { var b = q[(i + 1) % 4], c = q[(i + 2) % 4]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) > 1; });
   }
   // Corrige la perspectiva: homografía del cuadrado unidad al cuadrilátero + muestreo bilineal
-  function enderezar(src, q) {
+  function enderezar(src, q, W, H) {
     var x0 = q[0][0], y0 = q[0][1], x1 = q[1][0], y1 = q[1][1], x2 = q[2][0], y2 = q[2][1], x3 = q[3][0], y3 = q[3][1];
     var sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3, dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, den = dx1 * dy2 - dx2 * dy1;
     var g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
@@ -292,38 +332,69 @@
   }
 
   // ---------- Copia ----------
-  function acabado(src) {
+  function acabado(i) {
     var c = lienzo(W, H), g = c.getContext('2d'), t = $('marca').value.trim();
-    g.drawImage(src, 0, 0);
+    g.drawImage(caras[i], 0, 0);
     if ($('gris').checked) {
       var im = g.getImageData(0, 0, W, H), D = im.data;
-      for (var i = 0; i < D.length; i += 4) D[i] = D[i + 1] = D[i + 2] = .299 * D[i] + .587 * D[i + 1] + .114 * D[i + 2];
+      for (var j = 0; j < D.length; j += 4) D[j] = D[j + 1] = D[j + 2] = .299 * D[j] + .587 * D[j + 1] + .114 * D[j + 2];
       g.putImageData(im, 0, 0);
     }
-    if (t) {
-      g.translate(W / 2, H / 2); g.rotate(-.4); g.font = '600 46px system-ui, sans-serif'; g.textAlign = 'center';
-      g.fillStyle = 'rgba(150,20,20,.38)';
-      var paso = g.measureText(t).width + 90;
-      for (var y = -900, n = 0; y <= 900; y += 170, n++) for (var x = -Math.ceil(1000 / paso) * paso; x <= 1000 + paso; x += paso) g.fillText(t, x + (n % 2) * paso / 2, y);
-    }
+    if (t) marcar(c, t, semilla[i]);
     return c;
+  }
+  // Marca de agua fundida con el documento: isolíneas y renglones al azar que deforman la imagen.
+  // Cada foto lleva un dibujo distinto, así que no hay un patrón fijo que restar
+  function marcar(c, texto, s) {
+    function azar() { s = s + 0x6D2B79F5 | 0; var x = Math.imul(s ^ s >>> 15, 1 | s); x = x + Math.imul(x ^ x >>> 7, 61 | x) ^ x; return ((x ^ x >>> 14) >>> 0) / 4294967296; }
+    function campo(min, max) {                         // suma de ondas, en rejilla de 8 px
+      var o = [], w = (W >> 3) + 2, h = (H >> 3) + 2, F = new Float32Array(w * h), n, x, y;
+      for (n = 0; n < 7; n++) { var a = azar() * 6.283, f = 6.283 / (min + azar() * (max - min)); o.push([Math.cos(a) * f * 8, Math.sin(a) * f * 8, azar() * 6.283]); }
+      for (y = 0; y < h; y++) for (x = 0; x < w; x++) for (n = 0; n < 7; n++) F[y * w + x] += Math.sin(x * o[n][0] + y * o[n][1] + o[n][2]) / 2.6;
+      return function (x, y) { var X = x >> 3, Y = y >> 3, u = (x & 7) / 8, v = (y & 7) / 8, p = Y * w + X; return (F[p] * (1 - u) + F[p + 1] * u) * (1 - v) + (F[p + w] * (1 - u) + F[p + w + 1] * u) * v; };
+    }
+    var g = lienzo(W, H).getContext('2d'), y, x, n;
+    // Texto menudo y repetido sobre renglones ondulados: no queda zona del documento sin cubrir
+    var on = [0, 1, 2].map(function () { return [18 + azar() * 16, 6.283 / (380 + azar() * 700), azar() * 6.283, azar() * .006 - .003]; }), pend = azar() * .3 - .15;
+    texto = texto.toUpperCase() + ' · '; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (y = -220; y < H + 220; y += 33) {
+      g.font = '700 ' + (25 + azar() * 4) + 'px ui-monospace, Menlo, Consolas, monospace';
+      var paso = g.measureText('M').width * 1.04, letras = Array.from(texto); n = azar() * letras.length | 0;
+      for (x = 0; x < W + paso; x += paso) {
+        var yy = y + pend * (x - W / 2), dy = pend;
+        on.forEach(function (w) { var u = x * w[1] + w[2] + y * w[3]; yy += w[0] * Math.sin(u); dy += w[0] * w[1] * Math.cos(u); });
+        var r0 = Math.atan(dy) + azar() * .16 - .08; g.setTransform(Math.cos(r0), Math.sin(r0), -Math.sin(r0), Math.cos(r0), x, yy + azar() * 4 - 2);
+        g.fillText(letras[n++ % letras.length], 0, 0);
+      }
+    }
+    var T = g.getImageData(0, 0, W, H).data, ctx = c.getContext('2d'), S = ctx.getImageData(0, 0, W, H).data, out = ctx.createImageData(W, H), D = out.data;
+    var A = campo(260, 700), B = campo(90, 240), C = campo(200, 600), o = 0;
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++, o += 4) {
+      var l = T[o + 3] / 255, b = B(x, y), k = C(x, y), linea = Math.sin(A(x, y) * 90 + b * 9 + l * 3.14);
+      var X = Math.max(0, Math.min(W - 1, Math.round(x + 2 * b + linea + 2 * l))), Y = Math.max(0, Math.min(H - 1, Math.round(y + 2 * k - linea * l))), p = (Y * W + X) * 4;
+      // oscurece lo claro y aclara lo oscuro, con fuerza variable
+      var claro = .3 * S[p] + .59 * S[p + 1] + .11 * S[p + 2] > 105, f = Math.max(0, linea) * .22 + l * (.34 + .1 * k), z = claro ? 60 : 215, q = azar() * 16 - 8;
+      D[o] = S[p] * (1 - f) + (z + 25 * k) * f + q; D[o + 1] = S[p + 1] * (1 - f) + z * f + q; D[o + 2] = S[p + 2] * (1 - f) + (z - 25 * b) * f + q; D[o + 3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
   }
   function refrescar() {
     [0, 1].forEach(function (i) {
-      if (!caras[i]) return; var c = acabado(caras[i]); c.setAttribute('role', 'img'); c.setAttribute('aria-label', i ? 'Reverso escaneado' : 'Anverso escaneado');
+      if (!caras[i]) return; var c = acabado(i); c.setAttribute('role', 'img'); c.setAttribute('aria-label', i ? 'Reverso escaneado' : 'Anverso escaneado');
       $('h' + i).replaceChildren(c); $('h' + i).classList.add('lleno');
     });
     $('pdf').disabled = $('compartir').disabled = !(caras[0] || caras[1]); $('leer').disabled = !caras[1];
   }
-  $('marca').oninput = $('gris').onchange = refrescar;
+  $('gris').onchange = refrescar;
+  $('marca').oninput = function () { clearTimeout(pausa); pausa = setTimeout(refrescar, 250); };
 
   // PDF mínimo: un A4 con las caras a tamaño real
   function crearPdf() {
     var enc = new TextEncoder(), partes = [], pos = 0, xref = [], mm = 72 / 25.4, w = 85.6 * mm, h = 54 * mm;
     function add(b) { if (typeof b === 'string') b = enc.encode(b); partes.push(b); pos += b.length; }
     function obj(n, cab, datos) { xref[n] = pos; add(n + ' 0 obj\n' + cab); if (datos) { add('\nstream\n'); add(datos); add('\nendstream'); } add('\nendobj\n'); }
-    var ims = caras.filter(Boolean).map(function (c) {
-      var s = atob(acabado(c).toDataURL('image/jpeg', .9).split(',')[1]), b = new Uint8Array(s.length);
+    var ims = [0, 1].filter(function (i) { return caras[i]; }).map(function (n) {
+      var s = atob(acabado(n).toDataURL('image/jpeg', .9).split(',')[1]), b = new Uint8Array(s.length);
       for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b;
     });
     var cont = enc.encode(ims.map(function (_, i) { return 'q ' + w.toFixed(2) + ' 0 0 ' + h.toFixed(2) + ' ' + ((595.28 - w) / 2).toFixed(2) + ' ' + (841.89 - 85 - h - i * (h + 28)).toFixed(2) + ' cm /I' + i + ' Do Q'; }).join('\n'));
