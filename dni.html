@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex">
 <!-- Nada sale del dispositivo: el navegador bloquea cualquier conexión que no sea a esta misma web -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; form-action 'none'; base-uri 'none'">
 <title>Escáner de DNI</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='20' rx='4' fill='%231f4e9e'/%3E%3Ccircle cx='11' cy='14' r='3.5' fill='%23fff'/%3E%3Cpath d='M6 22a5 5 0 0 1 10 0M19 13h7M19 18h7' stroke='%23fff' stroke-width='2' fill='none'/%3E%3C/svg%3E">
 <style>
@@ -59,7 +59,7 @@
   <section>
     <h2>Guardar copia</h2>
     <label for="marca">Marca de agua (opcional, recomendable si vas a enviarlo)</label>
-    <input type="text" id="marca" maxlength="60" placeholder="Copia para matrícula, 12/2026" autocomplete="off">
+    <input type="text" id="marca" maxlength="60" placeholder="Copia para matrícula, 12/2026" autocomplete="off" spellcheck="false">
     <label class="casilla"><input type="checkbox" id="gris"> Blanco y negro</label>
     <div class="fila"><button class="pri" id="pdf" disabled>Descargar PDF</button><button id="compartir" disabled hidden>Compartir</button></div>
   </section>
@@ -84,7 +84,7 @@
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var W = 1370, H = 864, PROP = 85.6 / 54;            // tarjeta ID-1 (85,6 × 54 mm) a ~400 ppp
-  var caras = [null, null], cara = 0, foto = null, esq = null, activa = -1, flujo = null, lectura = 0;
+  var caras = [null, null], cara = 0, foto = null, esq = null, activa = -1, flujo = null, lectura = 0, movida = false;
 
   function lienzo(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
   function avisar(t) { $('aviso').textContent = t || ''; $('aviso').hidden = !t; }
@@ -105,11 +105,12 @@
   function marco(w, h) { var a = Math.min(w * .9, h * .8 * PROP), b = a / PROP; return { x: (w - a) / 2, y: (h - b) / 2, w: a, h: b }; }
 
   async function abrirCamara() {
-    avisar();
+    avisar(); var f;
     try {
-      flujo = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 3840 }, height: { ideal: 2160 } } });
+      f = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 3840 }, height: { ideal: 2160 } } });
     } catch (e) { avisar('No puedo usar la cámara. Permítela en el navegador o usa «Subir imagen».'); return; }
-    $('dCam').showModal(); $('video').srcObject = flujo; $('video').onloadedmetadata = $('video').onresize = ponerGuia;
+    if (flujo || $('dAj').open) { f.getTracks().forEach(function (t) { t.stop(); }); return; } // doble pulsación
+    flujo = f; $('dCam').showModal(); $('video').srcObject = flujo; $('video').onloadedmetadata = $('video').onresize = ponerGuia;
     $('video').play().catch(function () {});
   }
   function ponerGuia() {
@@ -129,7 +130,7 @@
   function usarFoto(src, w, h, m) {
     var k = Math.min(1, 3000 / Math.max(w, h));       // límite de memoria en móviles
     foto = lienzo(Math.round(w * k), Math.round(h * k)); foto.getContext('2d').drawImage(src, 0, 0, foto.width, foto.height);
-    var q = detectar(foto);
+    var q = detectar(foto); movida = false;
     $('ajTxt').textContent = q ? 'Bordes detectados. Corrige las esquinas si hace falta' : 'Arrastra los círculos a las esquinas del documento';
     if (!m) m = Math.abs(w / h / PROP - 1) < .06 ? { x: 0, y: 0, w: w, h: h } : marco(w, h); // ya recortada
     esq = q || [[m.x, m.y], [m.x + m.w, m.y], [m.x + m.w, m.y + m.h], [m.x, m.y + m.h]].map(function (p) { return [p[0] * k, p[1] * k]; });
@@ -152,10 +153,11 @@
       for (y = 2; y < h - 2; y++) for (x = 2; x < w - 2; x++) {
         i = y * w + x;
         var gx = (B[i + 1 - w] + 2 * B[i + 1] + B[i + 1 + w] - B[i - 1 - w] - 2 * B[i - 1] - B[i - 1 + w]) / 4;
-        var gy = (B[i + w - 1] + 2 * B[i + w] + B[i + w + 1] - B[i - w - 1] - 2 * B[i - w] - B[i - w + 1]) / 4, m = Math.hypot(gx, gy);
+        var gy = (B[i + w - 1] + 2 * B[i + w] + B[i + w + 1] - B[i - w - 1] - 2 * B[i - w] - B[i - w + 1]) / 4, m = gx * gx + gy * gy;
         if (m > M[i]) { M[i] = m; GX[i] = gx; GY[i] = gy; }
       }
     }
+    for (i = 0; i < N; i++) M[i] = Math.sqrt(M[i]);
     var UMB = 5, R = Math.ceil(Math.hypot(w, h)), nr = 2 * R + 1, GR = Math.PI / 180;
     // Rectas x·cos + y·sen = ro cuya normal está a menos de 30° de «base» (90: horizontales, 0: verticales)
     function rectas(base) {
@@ -199,13 +201,14 @@
       var ar = dist(q[0], q[1]), ab = dist(q[3], q[2]), iz = dist(q[0], q[3]), de = dist(q[1], q[2]), prop = (ar + ab) / (iz + de) / PROP;
       if (prop < .78 || prop > 1.28 || Math.min(ar / ab, ab / ar, iz / de, de / iz) < .7) continue;
       var area = (ar + ab) * (iz + de) / 4 / N; if (area < .12) continue;
+      var base = .8 * Math.sqrt(Math.min(1, area)) - .8 * Math.abs(Math.log(prop)); if (1.5 + base <= nota) continue;
       var min = 1, sum = 0;
       for (i = 0; i < 4 && min >= .6; i++) { s = lado(q[i], q[(i + 1) % 4], 2).parte; min = Math.min(min, s); if (min >= .6) sum += (s + lado(q[i], q[(i + 1) % 4], 1).parte) / 2; }
-      if (min < .6) continue;
+      base += sum / 4 + .5 * min; if (min < .6 || base <= nota) continue;
       var sigue = 0;                                   // los bordes de la tarjeta acaban en la esquina; los de azulejos o texto siguen
       for (i = 0; i < 4; i++) { var A = q[i], B2 = q[(i + 1) % 4]; sigue += lado(A, B2, 1, -.16, -.04).parte + lado(A, B2, 1, 1.04, 1.16).parte; }
       if (sigue > 4) continue;
-      var v = -1.2 * sigue / 8 + sum / 4 + .5 * min + .8 * Math.sqrt(Math.min(1, area)) - .8 * Math.abs(Math.log(prop));
+      var v = base - 1.2 * sigue / 8;
       if (v > nota) { nota = v; mejor = q; }
     }
     if (!mejor) return null;
@@ -249,14 +252,16 @@
     this.setPointerCapture(e.pointerId); pintar();
   };
   $('lienzo').onpointermove = function (e) {
-    if (activa < 0) return; var p = punto(e);
+    if (activa < 0) return; var p = punto(e); movida = true;
     esq[activa] = [Math.max(0, Math.min(foto.width, p[0])), Math.max(0, Math.min(foto.height, p[1]))]; pintar();
   };
   $('lienzo').onpointerup = $('lienzo').onpointercancel = function () { activa = -1; pintar(); };
   window.addEventListener('resize', function () { if ($('dAj').open) pintar(); if ($('dCam').open) ponerGuia(); });
   $('girar').onclick = function () {
     var c = lienzo(foto.height, foto.width), g = c.getContext('2d');
-    g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(foto, 0, 0); usarFoto(c, c.width, c.height, null);
+    g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(foto, 0, 0);
+    if (!movida) { usarFoto(c, c.width, c.height, null); return; }
+    esq = [3, 0, 1, 2].map(function (i) { return [c.width - esq[i][1], esq[i][0]]; }); foto = c; pintar();
   };
   $('ajNo').onclick = function () { $('dAj').close(); };
   $('dAj').onclose = function () { foto = null; activa = -1; };
@@ -380,7 +385,7 @@
       if (control(sop) !== cs) malos.push('soporte');
       if (control(nac) !== num(m[2])) malos.push('nacimiento');
       if (control(cad) !== num(m[5])) malos.push('caducidad');
-      if (!r.ape || !r.nom) malos.push('nombre');
+      if (!r.ape || !r.nom || L[i + 1].length > 30) malos.push('nombre');
       r.malos = malos; if (!mejor || malos.length < mejor.malos.length) mejor = r;
     }
     return mejor;
@@ -391,6 +396,11 @@
     g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, H * y0, W, H * (1 - y0), 0, 0, w, h);
     var im = g.getImageData(0, 0, w, h), D = im.data, G = new Float32Array(w * h), i, x, y;
     for (i = 0; i < G.length; i++) G[i] = .299 * D[i * 4] + .587 * D[i * 4 + 1] + .114 * D[i * 4 + 2];
+    // Fuera de la tarjeta (esquinas redondeadas y filo) se copia el tono interior: si no, el OCR ve letras ahí
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+      var F = 10, Q = 80, cx = Math.max(Q, Math.min(w - 1 - Q, x)), cy = Math.min(h - 1 - Q, y), ex = x - cx, ey = y - cy, l = Math.hypot(ex, ey) / (Q - F);
+      if (l > 1) G[y * w + x] = G[Math.round(cy + ey / l) * w + Math.round(cx + ex / l)];
+    }
     if (umbral) {
       var I = new Float64Array((w + 1) * (h + 1)), R = 30;
       for (y = 0; y < h; y++) for (x = 0, i = 0; x < w; x++) { i += G[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + i; }
@@ -405,10 +415,11 @@
   }
   var motor = null;
   function cargarMotor() {
-    if (!motor) motor = Tesseract.createWorker('mrz', 1, { workerPath: 'lib/tesseract/worker.min.js', workerBlobURL: false,
-      corePath: 'lib/tesseract/tesseract-core-simd-lstm.wasm.js', langPath: 'lib/tesseract' }).then(function (w) {
-      return w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<', tessedit_pageseg_mode: '6' }).then(function () { return w; });
-    }).catch(function (e) { motor = null; throw e; });
+    // blob: para que el worker herede la CSP; errorHandler porque createWorker no rechaza si falla la descarga del modelo
+    if (!motor) motor = new Promise(function (ok, mal) { Tesseract.createWorker('mrz', 1, { workerPath: 'lib/tesseract/worker.min.js', workerBlobURL: true,
+      corePath: 'lib/tesseract/tesseract-core-simd-lstm.wasm.js', langPath: 'lib/tesseract', errorHandler: mal }).then(function (w) {
+      return w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<', tessedit_pageseg_mode: '6' }).then(function () { ok(w); });
+    }).catch(mal); }).catch(function (e) { motor = null; throw e; });
     return motor;
   }
   function estado(t, cl) { $('estado').textContent = t; $('estado').className = cl || 'suave'; }
@@ -428,7 +439,7 @@
     $('leer').disabled = false;
     if (!r) { estado('No encuentro las tres líneas del reverso. Repite la foto más cerca, enfocada y sin reflejos.', 'mal'); return; }
     CAMPOS.forEach(function (c) {
-      var l = document.createElement('label'), n = document.createElement('input'); n.type = 'text'; n.autocomplete = 'off'; n.value = r[c[0]]; n.dataset.n = c[1];
+      var l = document.createElement('label'), n = document.createElement('input'); n.type = 'text'; n.autocomplete = 'off'; n.spellcheck = false; n.value = r[c[0]]; n.dataset.n = c[1];
       l.append(c[1], n); $('campos').append(l);
     });
     $('campos').hidden = $('copiar').hidden = false;
