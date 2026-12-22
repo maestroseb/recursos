@@ -572,13 +572,18 @@
   $('gris').onchange = refrescar;
   $('marca').oninput = function () { clearTimeout(pausa); pausa = setTimeout(refrescar, 250); };
 
+  // El JPEG no tiene transparencia: fuera de las esquinas redondeadas se pinta el blanco del papel
+  function redondear(c) {
+    var g = c.getContext('2d'), R = 56; g.setTransform(1, 0, 0, 1, 0, 0); g.beginPath(); g.rect(0, 0, W, H); g.moveTo(R, 0);
+    g.arcTo(W, 0, W, H, R); g.arcTo(W, H, 0, H, R); g.arcTo(0, H, 0, 0, R); g.arcTo(0, 0, W, 0, R); g.closePath(); g.fillStyle = '#fff'; g.fill('evenodd'); return c;
+  }
   // PDF mínimo: un A4 con las caras a tamaño real
   function crearPdf() {
     var enc = new TextEncoder(), partes = [], pos = 0, xref = [], mm = 72 / 25.4, w = 85.6 * mm, h = 54 * mm;
     function add(b) { if (typeof b === 'string') b = enc.encode(b); partes.push(b); pos += b.length; }
     function obj(n, cab, datos) { xref[n] = pos; add(n + ' 0 obj\n' + cab); if (datos) { add('\nstream\n'); add(datos); add('\nendstream'); } add('\nendobj\n'); }
     var ims = [0, 1].filter(function (i) { return caras[i]; }).map(function (n) {
-      var s = atob(acabado(n).toDataURL('image/jpeg', .9).split(',')[1]), b = new Uint8Array(s.length);
+      var s = atob(redondear(acabado(n)).toDataURL('image/jpeg', .9).split(',')[1]), b = new Uint8Array(s.length);
       for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b;
     });
     var cont = enc.encode(ims.map(function (_, i) { return 'q ' + w.toFixed(2) + ' 0 0 ' + h.toFixed(2) + ' ' + ((595.28 - w) / 2).toFixed(2) + ' ' + (841.89 - 85 - h - i * (h + 28)).toFixed(2) + ' cm /I' + i + ' Do Q'; }).join('\n'));
