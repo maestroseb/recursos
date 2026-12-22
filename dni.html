@@ -40,6 +40,9 @@
   video { width: 100%; height: 100%; object-fit: contain; display: block; }
   #guia { position: absolute; border: 3px solid #fff; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); }
   #guia.bien { border-color: #4be08a; }
+  #taDatos { gap: 0 16px; padding: 0 12px 8px; }
+  #zTa { display: grid; place-items: center; margin: 0 12px; }
+  #tapar { max-width: 100%; max-height: 100%; min-height: 0; touch-action: none; cursor: crosshair; }
   #lienzo { position: absolute; touch-action: none; cursor: crosshair; }
 </style>
 </head>
@@ -50,9 +53,9 @@
 
   <div class="caras">
     <section><h2>Anverso</h2><div class="hueco" id="h0">Lado de la foto</div>
-      <div class="fila"><button class="pri" data-cam="0">Cámara</button><button data-sub="0">Subir imagen</button></div></section>
+      <div class="fila"><button class="pri" data-cam="0">Cámara</button><button data-sub="0">Subir imagen</button><button data-tapar="0" disabled>Tapar datos</button></div></section>
     <section><h2>Reverso</h2><div class="hueco" id="h1">Lado de las líneas «&lt;&lt;&lt;»</div>
-      <div class="fila"><button class="pri" data-cam="1">Cámara</button><button data-sub="1">Subir imagen</button></div></section>
+      <div class="fila"><button class="pri" data-cam="1">Cámara</button><button data-sub="1">Subir imagen</button><button data-tapar="1" disabled>Tapar datos</button></div></section>
   </div>
   <input type="file" id="fichero" accept="image/*" hidden>
   <p id="aviso" class="mal" role="alert" hidden></p>
@@ -80,12 +83,17 @@
   <div class="zona" id="zAj"><canvas id="lienzo"></canvas></div>
   <div class="fila"><button id="ajNo">Cancelar</button><button id="girar">Girar</button><button class="pri" id="ajSi">Aceptar</button></div></dialog>
 
+<dialog id="dTa" aria-label="Tapar datos"><p id="taTxt"></p>
+  <div class="fila" id="taDatos"></div>
+  <div class="zona" id="zTa"><canvas id="tapar"></canvas></div>
+  <div class="fila"><button id="taNada">Quitar todo</button><button class="pri" id="taSi">Listo</button></div></dialog>
+
 <script src="lib/tesseract/tesseract.min.js" defer></script>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var W = 1370, H = 864, PROP = 85.6 / 54;            // tarjeta ID-1 (85,6 × 54 mm) a ~400 ppp
-  var caras = [null, null], cara = 0, foto = null, esq = null, activa = -1, flujo = null, lectura = 0, movida = false, semilla = [1, 2], pausa;
+  var caras = [null, null], cara = 0, foto = null, esq = null, activa = -1, flujo = null, lectura = 0, movida = false, semilla = [1, 2], tapas = [[], []], trazo = null, pausa;
 
   function lienzo(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
   function avisar(t) { $('aviso').textContent = t || ''; $('aviso').hidden = !t; }
@@ -307,7 +315,7 @@
   $('dAj').onclose = function () { foto = null; activa = -1; };
   $('ajSi').onclick = function () {
     if (!convexo(esq)) { alert('Las esquinas están cruzadas: colócalas en su sitio.'); return; }
-    caras[cara] = enderezar(foto, esq, W, H); semilla[cara] = crypto.getRandomValues(new Uint32Array(1))[0]; $('dAj').close(); refrescar();
+    caras[cara] = enderezar(foto, esq, W, H); tapas[cara] = []; semilla[cara] = crypto.getRandomValues(new Uint32Array(1))[0]; $('dAj').close(); refrescar();
     if (cara === 1) leer();
   };
   function convexo(q) {
@@ -340,6 +348,7 @@
       for (var j = 0; j < D.length; j += 4) D[j] = D[j + 1] = D[j + 2] = .299 * D[j] + .587 * D[j + 1] + .114 * D[j + 2];
       g.putImageData(im, 0, 0);
     }
+    g.fillStyle = '#23262d'; tapas[i].forEach(function (o) { var q = o.q; g.fillRect(Math.floor(q[0]), Math.floor(q[1]), Math.ceil(q[2]) + 1, Math.ceil(q[3]) + 1); });  // antes de la marca: debajo no queda nada que recuperar
     if (t) marcar(c, t, semilla[i]);
     return c;
   }
@@ -378,9 +387,65 @@
     }
     ctx.putImageData(out, 0, 0);
   }
+  // ---------- Tapar datos: rectángulos opacos [x, y, ancho, alto] ----------
+  // Sitio aproximado de cada dato (en % de la tarjeta): varía según el modelo, por eso los recuadros se mueven y se estiran
+  var DATOS = [
+    { 'Foto': [[3, 18, 32, 66], [76, 42, 21, 40]], 'N.º de DNI': [[3, 85, 33, 13]], 'Nacimiento': [[62, 46, 35, 12]], 'Emisión y validez': [[36, 57, 40, 12]], 'N.º de soporte': [[36, 68, 24, 11]], 'Firma': [[36, 78, 38, 20]], 'CAN': [[77, 85, 21, 13]] },
+    { 'Líneas «<<<»': [[0, 60, 100, 40]], 'Domicilio': [[30, 3, 68, 26]], 'Lugar de nacimiento': [[30, 28, 68, 16]], 'Padres': [[30, 43, 68, 15]] }
+  ];
+  document.querySelectorAll('[data-tapar]').forEach(function (b) {
+    b.onclick = function () {
+      cara = +b.dataset.tapar;
+      $('taTxt').textContent = 'Marca qué tapar y ajusta cada recuadro hasta cubrir el dato. También puedes dibujar otros.' + (cara ? '' : ' Ojo: el reverso repite casi todo en las líneas «<<<».');
+      $('taDatos').replaceChildren.apply($('taDatos'), Object.keys(DATOS[cara]).map(function (n) {
+        var l = document.createElement('label'), c = document.createElement('input'); l.className = 'casilla'; c.type = 'checkbox'; c.value = n; l.append(c, n);
+        c.onchange = function () {
+          if (c.checked) DATOS[cara][n].forEach(function (d) { tapas[cara].push({ n: n, q: [d[0] * W / 100, d[1] * H / 100, d[2] * W / 100, d[3] * H / 100] }); });
+          else tapas[cara] = tapas[cara].filter(function (o) { return o.n !== n; });
+          pintarTapas();
+        };
+        return l;
+      }));
+      $('tapar').width = W; $('tapar').height = H; $('dTa').showModal(); pintarTapas();
+    };
+  });
+  function pintarTapas() {
+    var g = $('tapar').getContext('2d'), u = W / $('tapar').clientWidth; g.drawImage(caras[cara], 0, 0);
+    tapas[cara].forEach(function (o) {                 // aquí translúcidos, para ver qué cubren
+      var q = o.q; g.fillStyle = 'rgba(20,40,80,.55)'; g.fillRect(q[0], q[1], q[2], q[3]); g.strokeStyle = '#4da3ff'; g.lineWidth = 2 * u; g.strokeRect(q[0], q[1], q[2], q[3]);
+      g.fillStyle = '#fff'; g.font = 11 * u + 'px system-ui, sans-serif'; g.textBaseline = 'top'; if (o.n) g.fillText(o.n, q[0] + 4 * u, q[1] + 3 * u, q[2] - 8 * u);
+      g.beginPath(); g.arc(q[0] + q[2], q[1] + q[3], 7 * u, 0, 7); g.fillStyle = '#4da3ff'; g.fill();
+    });
+    $('taDatos').querySelectorAll('input').forEach(function (c) { c.checked = tapas[cara].some(function (o) { return o.n === c.value; }); });
+  }
+  function enTarjeta(e) {
+    var b = $('tapar').getBoundingClientRect();
+    return [Math.max(0, Math.min(W, (e.clientX - b.left) / b.width * W)), Math.max(0, Math.min(H, (e.clientY - b.top) / b.height * H))];
+  }
+  $('tapar').onpointerdown = function (e) {            // tirador: estira; dentro: mueve; fuera: recuadro nuevo
+    if (trazo) return; var p = enTarjeta(e), L = tapas[cara], u = W / this.clientWidth, o, i;
+    this.setPointerCapture(e.pointerId);
+    for (i = L.length - 1; i >= 0; i--) { o = L[i]; if (Math.hypot(p[0] - o.q[0] - o.q[2], p[1] - o.q[1] - o.q[3]) < 18 * u) { trazo = { o: o, x: o.q[0], y: o.q[1] }; return; } }
+    for (i = L.length - 1; i >= 0; i--) { o = L[i]; if (p[0] >= o.q[0] && p[0] <= o.q[0] + o.q[2] && p[1] >= o.q[1] && p[1] <= o.q[1] + o.q[3]) { trazo = { o: o, dx: p[0] - o.q[0], dy: p[1] - o.q[1], mueve: true }; return; } }
+    L.push(o = { q: [p[0], p[1], 0, 0] }); trazo = { o: o, x: p[0], y: p[1] };
+  };
+  $('tapar').onpointermove = function (e) {
+    if (!trazo) return; var p = enTarjeta(e), q = trazo.o.q;
+    if (trazo.mueve) { q[0] = Math.max(0, Math.min(W - q[2], p[0] - trazo.dx)); q[1] = Math.max(0, Math.min(H - q[3], p[1] - trazo.dy)); }
+    else trazo.o.q = [Math.min(trazo.x, p[0]), Math.min(trazo.y, p[1]), Math.abs(p[0] - trazo.x), Math.abs(p[1] - trazo.y)];
+    pintarTapas();
+  };
+  $('tapar').onpointerup = $('tapar').onpointercancel = function () {
+    if (!trazo) return; trazo = null;
+    tapas[cara] = tapas[cara].filter(function (o) { return o.q[2] > 15 && o.q[3] > 15; }); pintarTapas(); // al encogerlo del todo, desaparece
+  };
+  $('taNada').onclick = function () { tapas[cara] = []; pintarTapas(); };
+  $('taSi').onclick = function () { $('dTa').close(); };
+  $('dTa').onclose = function () { trazo = null; refrescar(); };
+
   function refrescar() {
     [0, 1].forEach(function (i) {
-      if (!caras[i]) return; var c = acabado(i); c.setAttribute('role', 'img'); c.setAttribute('aria-label', i ? 'Reverso escaneado' : 'Anverso escaneado');
+      if (!caras[i]) return; var c = acabado(i); document.querySelector('[data-tapar="' + i + '"]').disabled = false; c.setAttribute('role', 'img'); c.setAttribute('aria-label', i ? 'Reverso escaneado' : 'Anverso escaneado');
       $('h' + i).replaceChildren(c); $('h' + i).classList.add('lleno');
     });
     $('pdf').disabled = $('compartir').disabled = !(caras[0] || caras[1]); $('leer').disabled = !caras[1];
