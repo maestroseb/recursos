@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<!-- Nada sale del dispositivo: el navegador bloquea cualquier conexión que no sea a esta misma web -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; form-action 'none'; base-uri 'none'">
+<title>Escáner de DNI</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='20' rx='4' fill='%231f4e9e'/%3E%3Ccircle cx='11' cy='14' r='3.5' fill='%23fff'/%3E%3Cpath d='M6 22a5 5 0 0 1 10 0M19 13h7M19 18h7' stroke='%23fff' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: light dark; --fondo: #f5f6f9; --caja: #fff; --texto: #14213d; --suave: #5d6880; --borde: #d3d8e2; --azul: #1f4e9e; --sobre: #fff; --ok: #1a7a45; --mal: #b3372b; }
+  @media (prefers-color-scheme: dark) { :root { --fondo: #0d1117; --caja: #161c26; --texto: #e8ecf4; --suave: #9aa5b8; --borde: #303a4a; --azul: #8ab4f8; --sobre: #0d1117; --ok: #6fd49a; --mal: #ff9488; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--fondo); color: var(--texto); font: 16px/1.45 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; } h2 { font-size: 1.05rem; margin: 0 0 10px; }
+  p { margin: 0 0 12px; } .suave { color: var(--suave); font-size: .9rem; }
+  .caras { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 18px 0; }
+  section { background: var(--caja); border: 1px solid var(--borde); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  .caras section { margin: 0; }
+  .hueco { aspect-ratio: 85.6 / 54; border: 2px dashed var(--borde); border-radius: 10px; display: grid; place-items: center; color: var(--suave); overflow: hidden; margin-bottom: 10px; }
+  .hueco.lleno { border: 0; } .hueco canvas { width: 100%; height: 100%; display: block; }
+  .fila { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; min-height: 44px; padding: 8px 14px; border-radius: 9px; border: 1px solid var(--borde); background: transparent; color: inherit; cursor: pointer; }
+  button.pri { background: var(--azul); color: var(--sobre); border-color: var(--azul); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 3px solid var(--azul); outline-offset: 2px; }
+  label { display: block; font-size: .85rem; color: var(--suave); }
+  input[type=text] { width: 100%; font: inherit; color: var(--texto); background: var(--fondo); border: 1px solid var(--borde); border-radius: 8px; padding: 9px 10px; min-height: 44px; }
+  label.casilla { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 1rem; color: inherit; }
+  .campos { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .ok { color: var(--ok); } .mal { color: var(--mal); }
+  dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #0b0f16; color: #fff; }
+  dialog[open] { display: flex; flex-direction: column; }
+  dialog .zona { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+  dialog .fila { padding: 12px; justify-content: center; } dialog button { border-color: #5b6679; }
+  dialog p { margin: 0; padding: 10px 12px; text-align: center; }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #guia { position: absolute; border: 3px solid #fff; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); }
+  #lienzo { position: absolute; touch-action: none; cursor: crosshair; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Escáner de DNI</h1>
+  <p class="suave">Todo ocurre en tu dispositivo: las fotos y los datos no se envían ni se guardan. Al cerrar la página, desaparecen.</p>
+
+  <div class="caras">
+    <section><h2>Anverso</h2><div class="hueco" id="h0">Lado de la foto</div>
+      <div class="fila"><button class="pri" data-cam="0">Cámara</button><button data-sub="0">Subir imagen</button></div></section>
+    <section><h2>Reverso</h2><div class="hueco" id="h1">Lado de las líneas «&lt;&lt;&lt;»</div>
+      <div class="fila"><button class="pri" data-cam="1">Cámara</button><button data-sub="1">Subir imagen</button></div></section>
+  </div>
+  <input type="file" id="fichero" accept="image/*" hidden>
+  <p id="aviso" class="mal" role="alert" hidden></p>
+
+  <section>
+    <h2>Guardar copia</h2>
+    <label for="marca">Marca de agua (opcional, recomendable si vas a enviarlo)</label>
+    <input type="text" id="marca" maxlength="60" placeholder="Copia para matrícula, 12/2026" autocomplete="off">
+    <label class="casilla"><input type="checkbox" id="gris"> Blanco y negro</label>
+    <div class="fila"><button class="pri" id="pdf" disabled>Descargar PDF</button><button id="compartir" disabled hidden>Compartir</button></div>
+  </section>
+
+  <section>
+    <h2>Datos del documento</h2>
+    <p class="suave" id="estado" role="status">Se leen del reverso (DNI o TIE). La primera vez se descargan unos 5 MB.</p>
+    <div class="campos" id="campos" hidden></div>
+    <div class="fila"><button id="leer" disabled>Leer datos</button><button id="copiar" hidden>Copiar datos</button><button id="borrar">Borrar todo</button></div>
+  </section>
+</main>
+
+<dialog id="dCam" aria-label="Cámara"><p>Encaja el documento en el marco, sin reflejos</p>
+  <div class="zona"><video id="video" playsinline muted></video><div id="guia"></div></div>
+  <div class="fila"><button id="camNo">Cancelar</button><button class="pri" id="camSi">Hacer foto</button></div></dialog>
+<dialog id="dAj" aria-label="Ajustar esquinas"><p>Arrastra los círculos a las esquinas del documento</p>
+  <div class="zona" id="zAj"><canvas id="lienzo"></canvas></div>
+  <div class="fila"><button id="ajNo">Cancelar</button><button id="girar">Girar</button><button class="pri" id="ajSi">Aceptar</button></div></dialog>
+
+<script src="lib/tesseract/tesseract.min.js" defer></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var W = 1370, H = 864, PROP = 85.6 / 54;            // tarjeta ID-1 (85,6 × 54 mm) a ~400 ppp
+  var caras = [null, null], cara = 0, foto = null, esq = null, activa = -1, flujo = null, lectura = 0;
+
+  function lienzo(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function avisar(t) { $('aviso').textContent = t || ''; $('aviso').hidden = !t; }
+
+  // ---------- Captura ----------
+  document.querySelectorAll('[data-cam]').forEach(function (b) { b.onclick = function () { cara = +b.dataset.cam; abrirCamara(); }; });
+  document.querySelectorAll('[data-sub]').forEach(function (b) { b.onclick = function () { cara = +b.dataset.sub; $('fichero').value = ''; $('fichero').click(); }; });
+
+  $('fichero').onchange = function () {
+    var f = this.files[0]; if (!f) return;
+    avisar(); var u = URL.createObjectURL(f), im = new Image();
+    im.onload = function () { usarFoto(im, im.naturalWidth, im.naturalHeight, null); URL.revokeObjectURL(u); };
+    im.onerror = function () { URL.revokeObjectURL(u); avisar('No se puede abrir esa imagen. Prueba con JPG o PNG.'); };
+    im.src = u;
+  };
+
+  // Rectángulo de la guía dentro de una imagen w × h
+  function marco(w, h) { var a = Math.min(w * .9, h * .8 * PROP), b = a / PROP; return { x: (w - a) / 2, y: (h - b) / 2, w: a, h: b }; }
+
+  async function abrirCamara() {
+    avisar();
+    try {
+      flujo = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    } catch (e) { avisar('No puedo usar la cámara. Permítela en el navegador o usa «Subir imagen».'); return; }
+    $('dCam').showModal(); $('video').srcObject = flujo; $('video').onloadedmetadata = $('video').onresize = ponerGuia;
+    $('video').play().catch(function () {});
+  }
+  function ponerGuia() {
+    var v = $('video'); if (!v.videoWidth) return;
+    var k = Math.min(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight), m = marco(v.videoWidth, v.videoHeight), s = $('guia').style;
+    s.left = (v.clientWidth - v.videoWidth * k) / 2 + m.x * k + 'px'; s.top = (v.clientHeight - v.videoHeight * k) / 2 + m.y * k + 'px';
+    s.width = m.w * k + 'px'; s.height = m.h * k + 'px';
+  }
+  $('dCam').onclose = function () { if (flujo) flujo.getTracks().forEach(function (t) { t.stop(); }); flujo = null; $('video').srcObject = null; };
+  $('camNo').onclick = function () { $('dCam').close(); };
+  $('camSi').onclick = function () {
+    var v = $('video'); if (!v.videoWidth) return;
+    usarFoto(v, v.videoWidth, v.videoHeight, marco(v.videoWidth, v.videoHeight)); $('dCam').close();
+  };
+
+  // ---------- Ajuste de esquinas ----------
+  function usarFoto(src, w, h, m) {
+    var k = Math.min(1, 3000 / Math.max(w, h));       // límite de memoria en móviles
+    foto = lienzo(Math.round(w * k), Math.round(h * k)); foto.getContext('2d').drawImage(src, 0, 0, foto.width, foto.height);
+    if (!m) m = Math.abs(w / h / PROP - 1) < .06 ? { x: 0, y: 0, w: w, h: h } : marco(w, h); // ya recortada
+    esq = [[m.x, m.y], [m.x + m.w, m.y], [m.x + m.w, m.y + m.h], [m.x, m.y + m.h]].map(function (p) { return [p[0] * k, p[1] * k]; });
+    if (!$('dAj').open) $('dAj').showModal();
+    pintar();
+  }
+  function escala() { var z = $('zAj'); return Math.min((z.clientWidth - 32) / foto.width, (z.clientHeight - 32) / foto.height); }
+  function pintar() {
+    if (!foto) return;
+    var c = $('lienzo'), z = $('zAj'), d = window.devicePixelRatio || 1, k = escala(), g = c.getContext('2d');
+    var w = foto.width * k + 32, h = foto.height * k + 32;
+    c.width = w * d; c.height = h * d; c.style.width = w + 'px'; c.style.height = h + 'px';
+    c.style.left = (z.clientWidth - w) / 2 + 'px'; c.style.top = (z.clientHeight - h) / 2 + 'px';
+    g.setTransform(d, 0, 0, d, 16 * d, 16 * d); g.drawImage(foto, 0, 0, w - 32, h - 32);
+    g.strokeStyle = '#4da3ff'; g.lineWidth = 2; g.beginPath();
+    esq.forEach(function (p, i) { g[i ? 'lineTo' : 'moveTo'](p[0] * k, p[1] * k); }); g.closePath(); g.stroke();
+    esq.forEach(function (p) { g.beginPath(); g.arc(p[0] * k, p[1] * k, 14, 0, 7); g.fillStyle = 'rgba(77,163,255,.25)'; g.fill(); g.stroke(); });
+    if (activa >= 0) {                                 // lupa: el dedo tapa la esquina
+      var p = esq[activa], r = 55, lx = p[0] * k < (w - 32) / 2 ? w - 32 - r : r, a = r / (k * 2.5);
+      g.save(); g.beginPath(); g.arc(lx, r, r, 0, 7); g.fillStyle = '#000'; g.fill(); g.clip();
+      g.drawImage(foto, p[0] - a, p[1] - a, 2 * a, 2 * a, lx - r, 0, 2 * r, 2 * r); g.restore();
+      g.beginPath(); g.arc(lx, r, r, 0, 7); g.moveTo(lx - 10, r); g.lineTo(lx + 10, r); g.moveTo(lx, r - 10); g.lineTo(lx, r + 10); g.stroke();
+    }
+  }
+  function punto(e) { var b = $('lienzo').getBoundingClientRect(), k = escala(); return [(e.clientX - b.left - 16) / k, (e.clientY - b.top - 16) / k]; }
+  $('lienzo').onpointerdown = function (e) {
+    var p = punto(e), mejor = Infinity;
+    esq.forEach(function (q, i) { var d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < mejor) { mejor = d; activa = i; } });
+    if (mejor * escala() > 60) { activa = -1; return; }
+    this.setPointerCapture(e.pointerId); pintar();
+  };
+  $('lienzo').onpointermove = function (e) {
+    if (activa < 0) return; var p = punto(e);
+    esq[activa] = [Math.max(0, Math.min(foto.width, p[0])), Math.max(0, Math.min(foto.height, p[1]))]; pintar();
+  };
+  $('lienzo').onpointerup = $('lienzo').onpointercancel = function () { activa = -1; pintar(); };
+  window.addEventListener('resize', function () { if ($('dAj').open) pintar(); if ($('dCam').open) ponerGuia(); });
+  $('girar').onclick = function () {
+    var c = lienzo(foto.height, foto.width), g = c.getContext('2d');
+    g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(foto, 0, 0); usarFoto(c, c.width, c.height, null);
+  };
+  $('ajNo').onclick = function () { $('dAj').close(); };
+  $('dAj').onclose = function () { foto = null; activa = -1; };
+  $('ajSi').onclick = function () {
+    if (!convexo(esq)) { alert('Las esquinas están cruzadas: colócalas en su sitio.'); return; }
+    caras[cara] = enderezar(foto, esq); $('dAj').close(); refrescar();
+    if (cara === 1) leer();
+  };
+  function convexo(q) {
+    return q.every(function (a, i) { var b = q[(i + 1) % 4], c = q[(i + 2) % 4]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) > 1; });
+  }
+  // Corrige la perspectiva: homografía del cuadrado unidad al cuadrilátero + muestreo bilineal
+  function enderezar(src, q) {
+    var x0 = q[0][0], y0 = q[0][1], x1 = q[1][0], y1 = q[1][1], x2 = q[2][0], y2 = q[2][1], x3 = q[3][0], y3 = q[3][1];
+    var sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3, dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, den = dx1 * dy2 - dx2 * dy1;
+    var g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
+    var a = x1 - x0 + g * x1, b = x3 - x0 + h * x3, d = y1 - y0 + g * y1, e = y3 - y0 + h * y3;
+    var sw = src.width, sh = src.height, S = src.getContext('2d').getImageData(0, 0, sw, sh).data;
+    var out = lienzo(W, H), ctx = out.getContext('2d'), im = ctx.createImageData(W, H), D = im.data, o = 0;
+    for (var j = 0; j < H; j++) for (var i = 0; i < W; i++, o += 4) {
+      var u = (i + .5) / W, v = (j + .5) / H, w = g * u + h * v + 1;
+      var x = Math.max(0, Math.min(sw - 1.001, (a * u + b * v + x0) / w - .5)), y = Math.max(0, Math.min(sh - 1.001, (d * u + e * v + y0) / w - .5));
+      var xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi, p = (yi * sw + xi) * 4, r = p + sw * 4;
+      for (var c = 0; c < 3; c++) D[o + c] = (S[p + c] * (1 - fx) + S[p + 4 + c] * fx) * (1 - fy) + (S[r + c] * (1 - fx) + S[r + 4 + c] * fx) * fy;
+      D[o + 3] = 255;
+    }
+    ctx.putImageData(im, 0, 0); return out;
+  }
+
+  // ---------- Copia ----------
+  function acabado(src) {
+    var c = lienzo(W, H), g = c.getContext('2d'), t = $('marca').value.trim();
+    g.drawImage(src, 0, 0);
+    if ($('gris').checked) {
+      var im = g.getImageData(0, 0, W, H), D = im.data;
+      for (var i = 0; i < D.length; i += 4) D[i] = D[i + 1] = D[i + 2] = .299 * D[i] + .587 * D[i + 1] + .114 * D[i + 2];
+      g.putImageData(im, 0, 0);
+    }
+    if (t) {
+      g.translate(W / 2, H / 2); g.rotate(-.4); g.font = '600 46px system-ui, sans-serif'; g.textAlign = 'center';
+      g.fillStyle = 'rgba(150,20,20,.38)';
+      var paso = g.measureText(t).width + 90;
+      for (var y = -900, n = 0; y <= 900; y += 170, n++) for (var x = -Math.ceil(1000 / paso) * paso; x <= 1000 + paso; x += paso) g.fillText(t, x + (n % 2) * paso / 2, y);
+    }
+    return c;
+  }
+  function refrescar() {
+    [0, 1].forEach(function (i) {
+      if (!caras[i]) return; var c = acabado(caras[i]); c.setAttribute('role', 'img'); c.setAttribute('aria-label', i ? 'Reverso escaneado' : 'Anverso escaneado');
+      $('h' + i).replaceChildren(c); $('h' + i).classList.add('lleno');
+    });
+    $('pdf').disabled = $('compartir').disabled = !(caras[0] || caras[1]); $('leer').disabled = !caras[1];
+  }
+  $('marca').oninput = $('gris').onchange = refrescar;
+
+  // PDF mínimo: un A4 con las caras a tamaño real
+  function crearPdf() {
+    var enc = new TextEncoder(), partes = [], pos = 0, xref = [], mm = 72 / 25.4, w = 85.6 * mm, h = 54 * mm;
+    function add(b) { if (typeof b === 'string') b = enc.encode(b); partes.push(b); pos += b.length; }
+    function obj(n, cab, datos) { xref[n] = pos; add(n + ' 0 obj\n' + cab); if (datos) { add('\nstream\n'); add(datos); add('\nendstream'); } add('\nendobj\n'); }
+    var ims = caras.filter(Boolean).map(function (c) {
+      var s = atob(acabado(c).toDataURL('image/jpeg', .9).split(',')[1]), b = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b;
+    });
+    var cont = enc.encode(ims.map(function (_, i) { return 'q ' + w.toFixed(2) + ' 0 0 ' + h.toFixed(2) + ' ' + ((595.28 - w) / 2).toFixed(2) + ' ' + (841.89 - 85 - h - i * (h + 28)).toFixed(2) + ' cm /I' + i + ' Do Q'; }).join('\n'));
+    add('%PDF-1.4\n');
+    obj(1, '<</Type/Catalog/Pages 2 0 R>>'); obj(2, '<</Type/Pages/Kids[3 0 R]/Count 1>>');
+    obj(3, '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595.28 841.89]/Contents 4 0 R/Resources<</XObject<<' + ims.map(function (_, i) { return '/I' + i + ' ' + (5 + i) + ' 0 R'; }).join('') + '>>>>>>');
+    obj(4, '<</Length ' + cont.length + '>>', cont);
+    ims.forEach(function (b, i) { obj(5 + i, '<</Type/XObject/Subtype/Image/Width ' + W + '/Height ' + H + '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ' + b.length + '>>', b); });
+    var ini = pos, n = xref.length;
+    add('xref\n0 ' + n + '\n0000000000 65535 f \n'); for (var i = 1; i < n; i++) add(String(xref[i]).padStart(10, '0') + ' 00000 n \n');
+    add('trailer\n<</Size ' + n + '/Root 1 0 R>>\nstartxref\n' + ini + '\n%%EOF');
+    return new File(partes, 'documento.pdf', { type: 'application/pdf' });
+  }
+  $('pdf').onclick = function () {
+    var a = document.createElement('a'), u = URL.createObjectURL(crearPdf()); a.href = u; a.download = 'documento.pdf'; a.click();
+    setTimeout(function () { URL.revokeObjectURL(u); }, 60000);
+  };
+  try { $('compartir').hidden = !navigator.canShare({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] }); } catch (e) {}
+  $('compartir').onclick = function () { navigator.share({ files: [crearPdf()] }).catch(function (e) { if (e.name !== 'AbortError') avisar('No se ha podido compartir. Usa «Descargar PDF».'); }); };
+
+  // ---------- Lectura de la zona MRZ (TD1: 3 líneas de 30) ----------
+  var A_NUM = { O: 0, Q: 0, D: 0, I: 1, L: 1, Z: 2, S: 5, G: 6, B: 8 }, A_LET = { 0: 'O', 1: 'I', 2: 'Z', 5: 'S', 6: 'G', 8: 'B' };
+  function num(s) { return s.replace(/[A-Z]/g, function (c) { return c in A_NUM ? A_NUM[c] : c; }); }
+  function let_(s) { return s.replace(/\d/g, function (c) { return A_LET[c] || c; }); }
+  function control(s) {
+    for (var t = 0, i = 0; i < s.length; i++) t += (s[i] === '<' ? 0 : /\d/.test(s[i]) ? +s[i] : s.charCodeAt(i) - 55) * [7, 3, 1][i % 3];
+    return String(t % 10);
+  }
+  function letraOk(d) { return 'TRWAGMYFPDXBNJZSQVHLCKE'[+d.slice(0, 8).replace('X', 0).replace('Y', 1).replace('Z', 2) % 23] === d[8]; }
+  function fecha(s, nac) {
+    if (!nac && s === '990101') return 'Permanente';
+    var a = +s.slice(0, 2), sig = nac && a > new Date().getFullYear() % 100 ? '19' : '20';
+    return s.slice(4) + '/' + s.slice(2, 4) + '/' + sig + s.slice(0, 2);
+  }
+  function fechaOk(s) { return /^\d\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(s); }
+  function nombre(s) { return let_(s).replace(/</g, ' ').trim(); }
+  function analizar(txt) {
+    var L = txt.toUpperCase().split('\n').map(function (l) { return l.replace(/[^A-Z0-9<]/g, ''); }).filter(function (l) { return l.length >= 20; });
+    var mejor = null;
+    for (var i = 1; i < L.length; i++) {
+      var m = /^(.{6})(.)([MFX<H])(.{6})(.)([A-Z0-9<]{3})/.exec(L[i]); if (!m) continue;
+      var nac = num(m[1]), cad = num(m[4]); if (!fechaOk(nac) || !fechaOk(cad)) continue;
+      var l1 = L[i - 1], sop = let_(l1.slice(5, 8)) + num(l1.slice(8, 14)), cs = num(l1.slice(14, 15));
+      var id = l1.slice(15, 24), doc = (/^[XYZ]/.test(id) ? id[0] + num(id.slice(1, 8)) : num(id.slice(0, 8))) + let_(id.slice(8));
+      if (!/^[XYZ\d]\d{7}[A-Z]$/.test(doc)) { // el TIE lleva el soporte con otra forma: se busca un número con letra correcta
+        doc = ''; for (var k = 5; k + 9 <= l1.length; k++) { var t = l1.slice(k, k + 9); if (/^[XYZ\d]\d{7}[A-Z]$/.test(t) && letraOk(t)) { doc = t; break; } }
+      }
+      if (control(sop) !== cs) { var s2 = l1[5] + num(l1.slice(6, 14)); if (control(s2) === cs) sop = s2; }
+      var n = /^(.*?)<<+(.*?)(<<|<?$)/.exec((L[i + 1] || '')) || [0, L[i + 1] || '', ''];
+      var r = { doc: doc, sop: sop, ape: nombre(n[1]), nom: nombre(n[2]), nac: fecha(nac, 1), cad: fecha(cad, 0),
+        sexo: { M: 'M', H: 'M', F: 'F' }[m[3]] || 'X', nacion: let_(m[6]).replace(/</g, '') };
+      // Letra mal leída: vale la que toca si así cuadra el dígito de control global
+      if (doc && !letraOk(doc)) {
+        var d2 = doc.slice(0, 8) + [].find.call('TRWAGMYFPDXBNJZSQVHLCKE', function (c) { return letraOk(doc.slice(0, 8) + c); });
+        if (control(sop + cs + d2.padEnd(15, '<') + nac + num(m[2]) + cad + num(m[5])) === num(L[i].slice(-1))) r.doc = doc = d2;
+      }
+      var malos = [];
+      if (!doc || !letraOk(doc)) malos.push('número');
+      if (control(sop) !== cs) malos.push('soporte');
+      if (control(nac) !== num(m[2])) malos.push('nacimiento');
+      if (control(cad) !== num(m[5])) malos.push('caducidad');
+      if (!r.ape || !r.nom) malos.push('nombre');
+      r.malos = malos; if (!mejor || malos.length < mejor.malos.length) mejor = r;
+    }
+    return mejor;
+  }
+  // Franja inferior ampliada, en gris; con umbral local en el segundo intento
+  function franja(src, y0, umbral) {
+    var k = 1.5, c = lienzo(W * k, H * (1 - y0) * k), g = c.getContext('2d'), w = c.width, h = c.height;
+    g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, H * y0, W, H * (1 - y0), 0, 0, w, h);
+    var im = g.getImageData(0, 0, w, h), D = im.data, G = new Float32Array(w * h), i, x, y;
+    for (i = 0; i < G.length; i++) G[i] = .299 * D[i * 4] + .587 * D[i * 4 + 1] + .114 * D[i * 4 + 2];
+    if (umbral) {
+      var I = new Float64Array((w + 1) * (h + 1)), R = 30;
+      for (y = 0; y < h; y++) for (x = 0, i = 0; x < w; x++) { i += G[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + i; }
+      for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        var a = Math.max(0, x - R), b = Math.min(w, x + R), t = Math.max(0, y - R), f = Math.min(h, y + R);
+        var med = (I[f * (w + 1) + b] - I[t * (w + 1) + b] - I[f * (w + 1) + a] + I[t * (w + 1) + a]) / ((b - a) * (f - t));
+        D[(y * w + x) * 4] = G[y * w + x] < med * .78 ? 0 : 255;
+      }
+    } else for (i = 0; i < G.length; i++) D[i * 4] = G[i];
+    for (i = 0; i < D.length; i += 4) D[i + 1] = D[i + 2] = D[i];
+    g.putImageData(im, 0, 0); return c;
+  }
+  var motor = null;
+  function cargarMotor() {
+    if (!motor) motor = Tesseract.createWorker('mrz', 1, { workerPath: 'lib/tesseract/worker.min.js', workerBlobURL: false,
+      corePath: 'lib/tesseract/tesseract-core-simd-lstm.wasm.js', langPath: 'lib/tesseract' }).then(function (w) {
+      return w.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<', tessedit_pageseg_mode: '6' }).then(function () { return w; });
+    }).catch(function (e) { motor = null; throw e; });
+    return motor;
+  }
+  function estado(t, cl) { $('estado').textContent = t; $('estado').className = cl || 'suave'; }
+  var CAMPOS = [['doc', 'DNI / NIE'], ['nom', 'Nombre'], ['ape', 'Apellidos'], ['nac', 'Nacimiento'], ['sexo', 'Sexo'], ['nacion', 'Nacionalidad'], ['cad', 'Caducidad'], ['sop', 'N.º de soporte']];
+  async function leer() {
+    var yo = ++lectura, src = caras[1], r = null; if (!src) return;
+    $('campos').hidden = $('copiar').hidden = true; $('campos').replaceChildren(); $('leer').disabled = true; estado('Leyendo…');
+    try {
+      var w = await cargarMotor(), pruebas = [[.55, 0], [.55, 1], [.62, 0], [.5, 1]];
+      for (var i = 0; i < pruebas.length && yo === lectura; i++) {
+        var t = analizar((await w.recognize(franja(src, pruebas[i][0], pruebas[i][1]))).data.text);
+        if (t && (!r || t.malos.length < r.malos.length)) r = t;
+        if (r && !r.malos.length) break;
+      }
+    } catch (e) { if (yo === lectura) { estado('No se ha podido cargar el lector. Revisa la conexión y pulsa «Leer datos».', 'mal'); $('leer').disabled = false; } return; }
+    if (yo !== lectura) return;
+    $('leer').disabled = false;
+    if (!r) { estado('No encuentro las tres líneas del reverso. Repite la foto más cerca, enfocada y sin reflejos.', 'mal'); return; }
+    CAMPOS.forEach(function (c) {
+      var l = document.createElement('label'), n = document.createElement('input'); n.type = 'text'; n.autocomplete = 'off'; n.value = r[c[0]]; n.dataset.n = c[1];
+      l.append(c[1], n); $('campos').append(l);
+    });
+    $('campos').hidden = $('copiar').hidden = false;
+    if (r.malos.length) estado('Revisa: ' + r.malos.join(', ') + '. No cuadra con los dígitos de control.', 'mal');
+    else estado('Números y fechas comprobados. Revisa el nombre: esas líneas no llevan tildes ni Ñ y pueden cortar nombres largos.', 'ok');
+  }
+  $('leer').onclick = leer;
+  $('copiar').onclick = function () {
+    var t = [].map.call($('campos').querySelectorAll('input'), function (n) { return n.dataset.n + ': ' + n.value; }).join('\n'), b = this;
+    navigator.clipboard.writeText(t).then(function () { b.textContent = 'Copiado'; setTimeout(function () { b.textContent = 'Copiar datos'; }, 1500); }, function () { avisar('No se ha podido copiar.'); });
+  };
+  $('borrar').onclick = function () { location.reload(); };
+  window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); }); // sin restos al volver atrás
+})();
+</script>
+</body>
+</html>
